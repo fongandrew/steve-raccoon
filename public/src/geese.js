@@ -1,4 +1,5 @@
-// Geese: immovable. The truck bounces off them, and hitting one costs points.
+// Geese: the heaviest thing you can hit. Ram one and it gets shoved aside, but the truck loses a
+// big chunk of speed and the shift loses points (never trash).
 import { audio } from './audio.js';
 import { GOOSE_PENALTY } from './constants.js';
 import { narrate, popup } from './hud.js';
@@ -21,9 +22,12 @@ import { HALF, N, ROAD, ROAD_Y, roadCenter, surfaceHeight } from './world.js';
  *   hop: number,
  *   cool: number,
  *   replyT: number,
+ *   kx: number,
+ *   kz: number,
  *   home?: [number, number],
  * }} Goose
- * `tx`/`tz` is where it is wandering to; `home` (set by `placeGoose`) the spot it wanders round.
+ * `tx`/`tz` is where it is wandering to; `home` (set by `placeGoose`) the spot it wanders round;
+ * `kx`/`kz` how fast it is sliding after being shoved.
  */
 
 /** @type {Goose[]} */
@@ -48,6 +52,8 @@ for (let i = 0; i < 6; i++) {
 		hop: 0,
 		cool: 0,
 		replyT: 0,
+		kx: 0,
+		kz: 0,
 	});
 }
 /** @param {Goose} g */
@@ -63,6 +69,8 @@ export function placeGoose(g) {
 	g.tx = g.x;
 	g.tz = g.z;
 	g.alert = 0;
+	g.kx = 0;
+	g.kz = 0;
 }
 /**
  * @param {number} dt
@@ -119,24 +127,48 @@ export function updateGeese(dt, time) {
 				walking = true;
 			}
 		}
-		// Geese are immovable objects. The truck is not an unstoppable force.
+		// Shoved geese skid to a stop, then waddle back to their patch
+		if (g.kx || g.kz) {
+			g.x += g.kx * dt;
+			g.z += g.kz * dt;
+			const drag = Math.exp(-3 * dt);
+			g.kx *= drag;
+			g.kz *= drag;
+			if (Math.hypot(g.kx, g.kz) < 0.3) g.kx = g.kz = 0;
+			g.x = Math.max(-HALF - 3, Math.min(HALF + 3, g.x));
+			g.z = Math.max(-HALF - 3, Math.min(HALF + 3, g.z));
+			g.tx = g.x;
+			g.tz = g.z;
+		}
+		// The goose gives way, but it makes the truck pay for it.
 		if (T.y < 2) {
 			for (const off of [1.9, -1.9]) {
 				const cx = T.pos.x + fx * off;
 				const cz = T.pos.z + fz * off;
-				const ex = cx - g.x;
-				const ez = cz - g.z;
+				const ex = g.x - cx;
+				const ez = g.z - cz;
 				const d = Math.hypot(ex, ez);
 				const R = 2.4;
 				if (d < R && d > 1e-3) {
-					T.pos.x += (ex / d) * (R - d);
-					T.pos.z += (ez / d) * (R - d);
+					// Most of the overlap moves the goose; a little holds the truck back
+					g.x += (ex / d) * (R - d) * 0.8;
+					g.z += (ez / d) * (R - d) * 0.8;
+					T.pos.x -= (ex / d) * (R - d) * 0.2;
+					T.pos.z -= (ez / d) * (R - d) * 0.2;
 					const speed = Math.hypot(T.vel.x, T.vel.z);
 					if (speed > 6 && g.cool <= 0 && state.mode === 'playing') {
 						g.cool = 2;
-						g.hop = 0.45;
-						T.vel.multiplyScalar(-0.45);
-						bonk(14);
+						g.hop = 0.6;
+						// Knocked off to whichever side of the truck it was on, and a bit ahead
+						const side = ex * fz - ez * fx >= 0 ? 1 : -1;
+						const sx = fz * side + fx * 0.6;
+						const sz = -fx * side + fz * 0.6;
+						const k = Math.min(22, speed * 1.1) / Math.hypot(sx, sz);
+						g.kx = sx * k;
+						g.kz = sz * k;
+						// Heavier than anything else in town (a tree keeps 80%), but no dead stop
+						T.vel.multiplyScalar(0.55);
+						bonk(10);
 						gooseHonk(g, true);
 						addScore(-GOOSE_PENALTY);
 						popup(`-${GOOSE_PENALTY}`, truck.group.position, 'bad', 3);
@@ -145,11 +177,8 @@ export function updateGeese(dt, time) {
 						popup('GOOSE WINS', g.group.position, 'bad', 4);
 						narrate('goose', 1, true);
 					} else {
-						const vn = (T.vel.x * ex + T.vel.z * ez) / d;
-						if (vn < 0) {
-							T.vel.x -= (vn * ex) / d;
-							T.vel.z -= (vn * ez) / d;
-						}
+						// Nudging through a goose is slow going
+						T.vel.multiplyScalar(Math.exp(-2 * dt));
 					}
 					break;
 				}
